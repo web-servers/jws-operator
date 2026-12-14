@@ -109,7 +109,9 @@ spec:
       - description: String for the pod liveness health check logic
         displayName: Server Liveness Script
         path: webImage.webServerHealthCheck.serverLivenessScript
-      - description: The namespace where the image stream is located
+      - description: The namespace where the image stream is located. Naming a namespace
+          other than the one of the WebServer requires the "get" permission on "imagestreams"
+          in that namespace.
         displayName: Image Stream Namespace
         path: webImageStream.imageStreamNamespace
       - description: String for the pod liveness health check logic
@@ -325,6 +327,12 @@ spec:
           - jws-operator
           verbs:
           - update
+        - apiGroups:
+          - authorization.k8s.io
+          resources:
+          - subjectaccessreviews
+          verbs:
+          - create
         - apiGroups:
           - build.openshift.io
           resources:

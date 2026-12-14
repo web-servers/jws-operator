@@ -17,12 +17,87 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"context"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	admissionv1 "k8s.io/api/admission/v1"
+	authenticationv1 "k8s.io/api/authentication/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+
 	webserversorgv1alpha1 "github.com/web-servers/jws-operator/api/v1alpha1"
-	// TODO (user): Add any additional imports if needed
 )
+
+// sarRecorder captures the SubjectAccessReviews a validator submits and answers
+// them with a fixed verdict, standing in for the API server's authorizer.
+type sarRecorder struct {
+	allowed  bool
+	reviews  []*authorizationv1.SubjectAccessReview
+	numCalls int
+}
+
+func (s *sarRecorder) client() client.Client {
+	return fake.NewClientBuilder().
+		WithScheme(clientgoscheme.Scheme).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
+				review, ok := obj.(*authorizationv1.SubjectAccessReview)
+				if !ok {
+					return nil
+				}
+				s.numCalls++
+				s.reviews = append(s.reviews, review.DeepCopy())
+				review.Status = authorizationv1.SubjectAccessReviewStatus{Allowed: s.allowed}
+				return nil
+			},
+		}).
+		Build()
+}
+
+// testNamespace is the namespace the simulated tenant requests come from.
+const testNamespace = "tenant"
+
+// requestContext builds the context a validating webhook sees for a request
+// made by the given user.
+func requestContext(username string) context.Context {
+	return admission.NewContextWithRequest(context.Background(), admission.Request{
+		AdmissionRequest: admissionv1.AdmissionRequest{
+			Namespace: testNamespace,
+			UserInfo: authenticationv1.UserInfo{
+				Username: username,
+				Groups:   []string{"system:authenticated"},
+			},
+		},
+	})
+}
+
+// newWebServer builds a WebServer deploying the given image stream. An empty
+// image stream namespace leaves spec.webImageStream unset, as the WebImage
+// deployment method does.
+func newWebServer(appName, imageStreamNamespace, imageStreamName string) *webserversorgv1alpha1.WebServer {
+	webserver := &webserversorgv1alpha1.WebServer{
+		ObjectMeta: metav1.ObjectMeta{Name: appName, Namespace: testNamespace},
+		Spec: webserversorgv1alpha1.WebServerSpec{
+			ApplicationName: appName,
+		},
+	}
+
+	if imageStreamNamespace != "" || imageStreamName != "" {
+		webserver.Spec.WebImageStream = &webserversorgv1alpha1.WebImageStreamSpec{
+			ImageStreamName:      imageStreamName,
+			ImageStreamNamespace: imageStreamNamespace,
+		}
+	}
+
+	return webserver
+}
 
 var _ = Describe("WebServer Webhook", func() {
 	var (
@@ -38,34 +113,153 @@ var _ = Describe("WebServer Webhook", func() {
 		Expect(validator).NotTo(BeNil(), "Expected validator to be initialized")
 		Expect(oldObj).NotTo(BeNil(), "Expected oldObj to be initialized")
 		Expect(obj).NotTo(BeNil(), "Expected obj to be initialized")
-		// TODO (user): Add any setup logic common to all tests
 	})
 
-	AfterEach(func() {
-		// TODO (user): Add any teardown logic common to all tests
+	Context("When a WebServer points at an image stream of another namespace", func() {
+		It("Should deny creation when the user cannot read that image stream", func() {
+			recorder := &sarRecorder{allowed: false}
+			validator = WebServerCustomValidator{Client: recorder.client(), IsOpenShift: true}
+
+			obj = newWebServer("peeper", "other-team", "private-app")
+
+			_, err := validator.ValidateCreate(requestContext("alice"), obj)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("imagestreams"))
+			Expect(err.Error()).To(ContainSubstring("other-team"))
+			Expect(err.Error()).To(ContainSubstring("private-app"))
+
+			Expect(recorder.numCalls).To(Equal(1))
+			attributes := recorder.reviews[0].Spec.ResourceAttributes
+			Expect(recorder.reviews[0].Spec.User).To(Equal("alice"))
+			Expect(recorder.reviews[0].Spec.Groups).To(ContainElement("system:authenticated"))
+			Expect(attributes.Namespace).To(Equal("other-team"))
+			Expect(attributes.Verb).To(Equal("get"))
+			Expect(attributes.Group).To(Equal("image.openshift.io"))
+			Expect(attributes.Resource).To(Equal("imagestreams"))
+			Expect(attributes.Name).To(Equal("private-app"))
+		})
+
+		It("Should admit creation when the user can read that image stream", func() {
+			recorder := &sarRecorder{allowed: true}
+			validator = WebServerCustomValidator{Client: recorder.client(), IsOpenShift: true}
+
+			// The "openshift" namespace holds the shared streams every
+			// authenticated user is allowed to read.
+			obj = newWebServer("shared", "openshift", "jboss-webserver60-openjdk17-tomcat10-openshift-rhel9")
+
+			_, err := validator.ValidateCreate(requestContext("admin"), obj)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(recorder.numCalls).To(Equal(1))
+		})
+
+		It("Should fail closed when the admission request is missing", func() {
+			recorder := &sarRecorder{allowed: true}
+			validator = WebServerCustomValidator{Client: recorder.client(), IsOpenShift: true}
+
+			obj = newWebServer("no-request", "other-team", "private-app")
+
+			_, err := validator.ValidateCreate(context.Background(), obj)
+			Expect(err).To(HaveOccurred())
+			Expect(recorder.numCalls).To(BeZero())
+		})
+
+		It("Should fail closed when no API client is configured", func() {
+			validator = WebServerCustomValidator{IsOpenShift: true}
+
+			obj = newWebServer("no-client", "other-team", "private-app")
+
+			_, err := validator.ValidateCreate(requestContext("alice"), obj)
+			Expect(err).To(HaveOccurred())
+		})
 	})
 
-	Context("When creating or updating WebServer under Validating Webhook", func() {
-		// TODO (user): Add logic for validating webhooks
-		// Example:
-		// It("Should deny creation if a required field is missing", func() {
-		//     By("simulating an invalid creation scenario")
-		//     obj.SomeRequiredField = ""
-		//     Expect(validator.ValidateCreate(ctx, obj)).Error().To(HaveOccurred())
-		// })
-		//
-		// It("Should admit creation if all required fields are present", func() {
-		//     By("simulating an invalid creation scenario")
-		//     obj.SomeRequiredField = "valid_value"
-		//     Expect(validator.ValidateCreate(ctx, obj)).To(BeNil())
-		// })
-		//
-		// It("Should validate updates correctly", func() {
-		//     By("simulating a valid update scenario")
-		//     oldObj.SomeRequiredField = "updated_value"
-		//     obj.SomeRequiredField = "updated_value"
-		//     Expect(validator.ValidateUpdate(ctx, oldObj, obj)).To(BeNil())
-		// })
+	Context("When a WebServer does not reach outside its own namespace", func() {
+		It("Should not consult the authorizer for an image stream of its own namespace", func() {
+			recorder := &sarRecorder{allowed: false}
+			validator = WebServerCustomValidator{Client: recorder.client(), IsOpenShift: true}
+
+			obj = newWebServer("local", testNamespace, "my-app")
+
+			_, err := validator.ValidateCreate(requestContext("alice"), obj)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(recorder.numCalls).To(BeZero())
+		})
+
+		It("Should not consult the authorizer when no image stream is used at all", func() {
+			recorder := &sarRecorder{allowed: false}
+			validator = WebServerCustomValidator{Client: recorder.client(), IsOpenShift: true}
+
+			obj = newWebServer("web-image", "", "")
+			obj.Spec.WebImage = &webserversorgv1alpha1.WebImageSpec{
+				ApplicationImage: "quay.io/example/app:latest",
+			}
+
+			_, err := validator.ValidateCreate(requestContext("alice"), obj)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(recorder.numCalls).To(BeZero())
+		})
+
+		It("Should not consult the authorizer outside OpenShift, where image streams do not exist", func() {
+			recorder := &sarRecorder{allowed: false}
+			validator = WebServerCustomValidator{Client: recorder.client(), IsOpenShift: false}
+
+			obj = newWebServer("kubernetes-app", "other-team", "private-app")
+
+			_, err := validator.ValidateCreate(requestContext("alice"), obj)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(recorder.numCalls).To(BeZero())
+		})
 	})
 
+	Context("When updating a WebServer under Validating Webhook", func() {
+		It("Should leave an already authorized image stream alone", func() {
+			recorder := &sarRecorder{allowed: false}
+			validator = WebServerCustomValidator{Client: recorder.client(), IsOpenShift: true}
+
+			oldObj = newWebServer("unchanged", "openshift", "shared-app")
+			obj = newWebServer("unchanged", "openshift", "shared-app")
+			obj.Spec.Replicas = 2
+
+			_, err := validator.ValidateUpdate(requestContext("alice"), oldObj, obj)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(recorder.numCalls).To(BeZero())
+		})
+
+		It("Should deny an unauthorized user switching to another namespace", func() {
+			recorder := &sarRecorder{allowed: false}
+			validator = WebServerCustomValidator{Client: recorder.client(), IsOpenShift: true}
+
+			oldObj = newWebServer("moved", testNamespace, "my-app")
+			obj = newWebServer("moved", "other-team", "private-app")
+
+			_, err := validator.ValidateUpdate(requestContext("alice"), oldObj, obj)
+			Expect(err).To(HaveOccurred())
+			Expect(recorder.numCalls).To(Equal(1))
+		})
+
+		It("Should deny an unauthorized user switching to another stream of the same namespace", func() {
+			recorder := &sarRecorder{allowed: false}
+			validator = WebServerCustomValidator{Client: recorder.client(), IsOpenShift: true}
+
+			oldObj = newWebServer("renamed", "other-team", "allowed-app")
+			obj = newWebServer("renamed", "other-team", "private-app")
+
+			_, err := validator.ValidateUpdate(requestContext("alice"), oldObj, obj)
+			Expect(err).To(HaveOccurred())
+			Expect(recorder.numCalls).To(Equal(1))
+			Expect(recorder.reviews[0].Spec.ResourceAttributes.Name).To(Equal("private-app"))
+		})
+
+		It("Should admit coming back to the WebServer's own namespace", func() {
+			recorder := &sarRecorder{allowed: false}
+			validator = WebServerCustomValidator{Client: recorder.client(), IsOpenShift: true}
+
+			oldObj = newWebServer("returned", "other-team", "private-app")
+			obj = newWebServer("returned", testNamespace, "my-app")
+
+			_, err := validator.ValidateUpdate(requestContext("alice"), oldObj, obj)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(recorder.numCalls).To(BeZero())
+		})
+	})
 })

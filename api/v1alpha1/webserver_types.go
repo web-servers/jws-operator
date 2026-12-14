@@ -131,7 +131,7 @@ type WebImageStreamSpec struct {
 	// The imagestream containing the image to be deployed
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Image Stream Name",order=1
 	ImageStreamName string `json:"imageStreamName"`
-	// The namespace where the image stream is located
+	// The namespace where the image stream is located. Naming a namespace other than the one of the WebServer requires the "get" permission on "imagestreams" in that namespace.
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Image Stream Namespace",order=2
 	ImageStreamNamespace string `json:"imageStreamNamespace"`
 	// (Optional) Source code information
