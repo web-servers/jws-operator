@@ -46,7 +46,7 @@ type WebServerSpec struct {
 	// Configuration of the resources used by the WebServer, e.g. CPU and memory
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Pod Resources",order=10,xDescriptors={"urn:alm:descriptor:com.tectonic.ui:resourceRequirements"}
 	PodResources corev1.ResourceRequirements `json:"podResources,omitempty"`
-	// Security context defines the security capabilities required to run the application
+	// Security context defines the security capabilities required to run the application. It may only tighten the container: privileged, allowPrivilegeEscalation, capabilities.add, running as root, procMount Unmasked and seccompProfile Unconfined are rejected.
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Security Context",order=11
 	SecurityContext *corev1.SecurityContext `json:"securityContext,omitempty"`
 	// Specifications of volumes which will be mounted

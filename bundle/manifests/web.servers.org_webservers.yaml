@@ -290,8 +290,10 @@ spec:
                 minimum: 0
                 type: integer
               securityContext:
-                description: Security context defines the security capabilities required
-                  to run the application
+                description: 'Security context defines the security capabilities required
+                  to run the application. It may only tighten the container: privileged,
+                  allowPrivilegeEscalation, capabilities.add, running as root, procMount
+                  Unmasked and seccompProfile Unconfined are rejected.'
                 properties:
                   allowPrivilegeEscalation:
                     description: |-

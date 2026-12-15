@@ -266,6 +266,34 @@ If you are using a openjdk:8-jre-alpine based image and /test is your health URL
 
 Note that HealthCheckValve requires tomcat 9.0.38+ or 10.0.0-M8 to work as expected and it was introduced in 9.0.15.
 
+## Container security context
+
+`spec.securityContext` is applied to the application container, but it may only
+tighten it. The operator creates the pods itself, so a value taken verbatim from
+the `WebServer` would let anyone who may create one have the operator ask for a
+privileged container on their behalf - something an admission policy that treats
+operator-created pods differently from tenant-created ones would not see coming.
+
+These settings are therefore refused by the validating webhook, and dropped by
+the operator for `WebServer`s that were stored before the check existed:
+
+| setting | accepted |
+| --- | --- |
+| `privileged` | only `false` |
+| `allowPrivilegeEscalation` | only `false` |
+| `capabilities.add` | only empty; every container drops `ALL` |
+| `runAsNonRoot` / `runAsUser` | not `false` / not `0` |
+| `procMount` | only `Default` |
+| `seccompProfile.type` | not `Unconfined` |
+
+Everything else is passed through, so a non-zero `runAsUser`,
+`readOnlyRootFilesystem`, a `Localhost` seccomp profile and the like work as
+before. When the field is left out, the container gets the hardened default: no
+privilege escalation, all capabilities dropped, and `runAsNonRoot`.
+
+The pod that builds the application war on plain Kubernetes used to run
+privileged. It no longer does: a source build needs no privileges.
+
 ## Testing
 To run a test with a real cluster you need a real cluster (kubernetes or openshift). A secret is needed to run a bunch of tests.
 You can create the secret using something like:
