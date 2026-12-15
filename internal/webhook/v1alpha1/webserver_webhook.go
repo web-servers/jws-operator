@@ -190,9 +190,10 @@ func (v *WebServerCustomValidator) checkImageStreamNamespace(ctx context.Context
 	ownNamespace := webserver.Namespace
 	if ownNamespace == "" {
 		ownNamespace = req.Namespace
-		if imageStreamNamespace == ownNamespace {
-			return nil
-		}
+	}
+
+	if imageStreamNamespace == "" || imageStreamNamespace == ownNamespace {
+		return nil
 	}
 
 	if v.Client == nil {
