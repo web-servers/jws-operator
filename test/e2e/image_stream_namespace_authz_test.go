@@ -59,8 +59,10 @@ var _ = Describe("WebServerControllerTest", Ordered, func() {
 			privateImageStreamName = "is-authz-private"
 			localImageStreamName   = "is-authz-local"
 
-			localAppName      = "is-authz-local-app"
-			privilegedAppName = "is-authz-privileged-app"
+			localAppName          = "is-authz-local-app"
+			privilegedAppName     = "is-authz-privileged-app"
+			sharedToLocalAppName  = "is-authz-shared-to-local-app"
+			localToPrivateAppName = "is-authz-local-to-private-app"
 		)
 
 		var (
@@ -283,11 +285,11 @@ var _ = Describe("WebServerControllerTest", Ordered, func() {
 		})
 
 		It("TenantCanReferenceSharedImageStreamsOfTheOpenshiftNamespace", func() {
-			// Every authenticated user may read the ImageStreams of the
-			// "openshift" namespace, so the gate lets them through. Admission
-			// authorizes the reference, it does not require the stream to exist,
-			// so the WebServer is removed again right away.
-			webServer := webServerFromImageStream("is-authz-shared", "openshift", "jboss-webserver60-openjdk17-tomcat10-openshift-rhel9")
+			// Every authenticated user may read the ImageStreams of the shared
+			// namespace ("openshift" by default), so the gate lets them through.
+			// Admission authorizes the reference, it does not require the stream
+			// to exist, so the WebServer is removed again right away.
+			webServer := webServerFromImageStream("is-authz-shared", sharedImageStreamNamespace, sharedImageStreamName)
 
 			Expect(tenantClient.Create(ctx, webServer)).Should(Succeed(),
 				"the shared streams of the openshift namespace must stay usable by ordinary tenants")
@@ -338,6 +340,82 @@ var _ = Describe("WebServerControllerTest", Ordered, func() {
 			webServer.Spec.Replicas = 2
 			Expect(privilegedClient.Update(ctx, webServer)).Should(Succeed(),
 				"an update that does not touch the ImageStream should be admitted")
+		})
+
+		// Moving a reference to the WebServer's own namespace is the one change
+		// the gate admits without a SubjectAccessReview: a user who can create a
+		// WebServer in a namespace can read the ImageStreams there anyway. The
+		// specs above only reach that early return on creation, never on update.
+		It("PrivilegedUserCanMoveTheReferenceFromTheSharedNamespaceToItsOwn", func() {
+			By("creating a WebServer pointing at a shared ImageStream of the openshift namespace")
+			webServer := webServerFromImageStream(sharedToLocalAppName, sharedImageStreamNamespace, sharedImageStreamName)
+			Expect(privilegedClient.Create(ctx, webServer)).Should(Succeed(),
+				"the shared streams of the openshift namespace must be usable")
+			createdWebServers = append(createdWebServers, webServer)
+
+			By("moving the reference to an ImageStream of the WebServer's own namespace")
+			// Retry on conflict: the operator writes to the WebServer while this
+			// spec holds it.
+			Eventually(func() error {
+				stored := &webserversv1alpha1.WebServer{}
+				if err := privilegedClient.Get(ctx, types.NamespacedName{Name: sharedToLocalAppName, Namespace: namespace}, stored); err != nil {
+					return err
+				}
+				stored.Spec.WebImageStream.ImageStreamNamespace = namespace
+				stored.Spec.WebImageStream.ImageStreamName = localImageStreamName
+				return privilegedClient.Update(ctx, stored)
+			}, "30s", "1s").Should(Succeed(),
+				"a reference moved to the WebServer's own namespace must be admitted")
+
+			By("checking the stored WebServer points at the local ImageStream")
+			stored := &webserversv1alpha1.WebServer{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: sharedToLocalAppName, Namespace: namespace}, stored)).
+				Should(Succeed())
+			Expect(stored.Spec.WebImageStream.ImageStreamNamespace).To(Equal(namespace))
+			Expect(stored.Spec.WebImageStream.ImageStreamName).To(Equal(localImageStreamName))
+
+			By("checking the operator deployed the application")
+			Eventually(func() bool {
+				return k8sClient.Get(ctx, types.NamespacedName{Name: sharedToLocalAppName, Namespace: namespace}, &kbappsv1.Deployment{}) == nil
+			}, "2m", "1s").Should(BeTrue(), "the operator never created the Deployment")
+		})
+
+		// The positive counterpart of
+		// TenantCannotMoveAnAdmittedWebServerToAnotherNamespace: the very move
+		// the tenant is denied is admitted for a user entitled to the stream.
+		// This is the only spec reaching an allowed SubjectAccessReview on the
+		// update path; elsewhere the review only runs on creation.
+		It("PrivilegedUserCanMoveTheReferenceToANamespaceItMayRead", func() {
+			By("creating a WebServer pointing at an ImageStream of its own namespace")
+			webServer := webServerFromImageStream(localToPrivateAppName, namespace, localImageStreamName)
+			Expect(privilegedClient.Create(ctx, webServer)).Should(Succeed())
+			createdWebServers = append(createdWebServers, webServer)
+
+			By("moving the reference to the private namespace, which the privileged user may read")
+			// Retry on conflict: the operator writes to the WebServer while this
+			// spec holds it.
+			Eventually(func() error {
+				stored := &webserversv1alpha1.WebServer{}
+				if err := privilegedClient.Get(ctx, types.NamespacedName{Name: localToPrivateAppName, Namespace: namespace}, stored); err != nil {
+					return err
+				}
+				stored.Spec.WebImageStream.ImageStreamNamespace = privateNamespace
+				stored.Spec.WebImageStream.ImageStreamName = privateImageStreamName
+				return privilegedClient.Update(ctx, stored)
+			}, "30s", "1s").Should(Succeed(),
+				"a user who may read the ImageStream must be able to move the reference to it")
+
+			By("checking the stored WebServer points at the private ImageStream")
+			stored := &webserversv1alpha1.WebServer{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: localToPrivateAppName, Namespace: namespace}, stored)).
+				Should(Succeed())
+			Expect(stored.Spec.WebImageStream.ImageStreamNamespace).To(Equal(privateNamespace))
+			Expect(stored.Spec.WebImageStream.ImageStreamName).To(Equal(privateImageStreamName))
+
+			By("checking the operator deployed the application")
+			Eventually(func() bool {
+				return k8sClient.Get(ctx, types.NamespacedName{Name: localToPrivateAppName, Namespace: namespace}, &kbappsv1.Deployment{}) == nil
+			}, "2m", "1s").Should(BeTrue(), "the operator never created the Deployment")
 		})
 	})
 })

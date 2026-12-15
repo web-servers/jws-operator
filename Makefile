@@ -74,6 +74,10 @@ NAMESPACE_FOR_TESTING ?= "jws-operator-tests"
 TEST_IMG ?= "quay.io/web-servers/tomcat10:latest"
 EXECUTE_TEST ?= "WebServerControllerTest"
 TEST_TIMEOUT ?= "60m"
+# An ImageStream every authenticated user may read, used by the ImageStream
+# authorization tests. Override on clusters without the default JWS stream.
+SHARED_IMAGE_STREAM_NAMESPACE ?= "openshift"
+SHARED_IMAGE_STREAM_NAME ?= "jboss-webserver60-openjdk17-tomcat10-openshift-rhel9"
 
 .PHONY: all
 all: build
@@ -154,7 +158,9 @@ cleanup-test-e2e: ## Tear down the Kind cluster used for e2e tests
 # Prerequisite: the operator is installed and avialable in the cluster
 .PHONY: test-e2e-real
 test-e2e-real: setup-namespace generate fmt vet
-	NAMESPACE_FOR_TESTING=$(NAMESPACE_FOR_TESTING) TEST_IMG=$(TEST_IMG) go test ./test/e2e/ -v -timeout=$(TEST_TIMEOUT) -ginkgo.vv -ginkgo.focus $(EXECUTE_TEST) $(TEST_PARAM)
+	NAMESPACE_FOR_TESTING=$(NAMESPACE_FOR_TESTING) TEST_IMG=$(TEST_IMG) \
+	SHARED_IMAGE_STREAM_NAMESPACE=$(SHARED_IMAGE_STREAM_NAMESPACE) SHARED_IMAGE_STREAM_NAME=$(SHARED_IMAGE_STREAM_NAME) \
+	go test ./test/e2e/ -v -timeout=$(TEST_TIMEOUT) -ginkgo.vv -ginkgo.focus $(EXECUTE_TEST) $(TEST_PARAM)
 
 .PHONY: setup-namespace
 setup-namespace:

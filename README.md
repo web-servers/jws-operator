@@ -298,6 +298,8 @@ kubectl create secret generic test-tls-secret    --from-file=server.crt=server.c
 ```
 The PersistentLogs tests require a PV and SC to be created, check https://github.com/web-servers/jws-operator/blob/main/test-scripts/README.md to create them before starting the tests.
 
+The ImageStream authorization tests (```ImageStreamNamespaceAuthorizationTest```) impersonate ServiceAccounts and create a second namespace, so the kubeconfig running the suite needs permission to impersonate users and to create namespaces (cluster-admin has both). They only run on OpenShift, where ImageStreams exist.
+
 Before starting the tests make sure the operator is installed and available in ```NAMESPACE_FOR_TESTING``` namespace.
 
 To run the test to:
@@ -311,6 +313,8 @@ Testing can be configured via environment variables:
   - EXECUTE_TEST - Comma-separated list of test which will be executed.
   - TEST_TIMEOUT - Overall timeout for running the e2e tests.
   - TEST_PARAM - Additional ginkgo settings.
+  - SHARED_IMAGE_STREAM_NAMESPACE - Namespace holding an ImageStream every authenticated user is allowed to read, used by ```ImageStreamNamespaceAuthorizationTest```. Default value: ```openshift```
+  - SHARED_IMAGE_STREAM_NAME - Name of that ImageStream. Override it on clusters that do not carry the default one. Default value: ```jboss-webserver60-openjdk17-tomcat10-openshift-rhel9```
 
 The whole testsuite takes about 40 minutes...
 
