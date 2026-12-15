@@ -153,7 +153,12 @@ type TLSConfig struct {
 	// certificateVerification for tomcat configuration: required/optional or empty.
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Certificate Verification",order=3
 	CertificateVerification string `json:"certificateVerification,omitempty"`
-	// Route behaviour:[tls]hostname/NONE or empty.
+	// Route behaviour:[tls]hostname/NONE or empty. Naming a hostname puts it in
+	// the Route's spec.host, which on OpenShift requires the "create"
+	// permission on "routes/custom-host" in the WebServer's namespace; the
+	// webhook rejects the WebServer when the requester does not hold it. Leave
+	// the field empty to be given a generated hostname, which needs no
+	// permission.
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Route Hostname",order=4
 	RouteHostname string `json:"routeHostname,omitempty"`
 }
