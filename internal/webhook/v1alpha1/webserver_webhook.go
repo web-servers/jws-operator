@@ -104,6 +104,10 @@ func (v *WebServerCustomValidator) ValidateCreate(ctx context.Context, webserver
 		return nil, err
 	}
 
+	if err := v.checkRouteHostname(ctx, nil, webserver); err != nil {
+		return nil, err
+	}
+
 	return checkApplicationName(webserver)
 }
 
@@ -118,6 +122,10 @@ func (v *WebServerCustomValidator) ValidateUpdate(ctx context.Context, oldWebser
 	}
 
 	if err := v.checkImageStreamNamespace(ctx, oldWebserver, webserver); err != nil {
+		return nil, err
+	}
+
+	if err := v.checkRouteHostname(ctx, oldWebserver, webserver); err != nil {
 		return nil, err
 	}
 
@@ -245,6 +253,123 @@ func (v *WebServerCustomValidator) checkImageStreamNamespace(ctx context.Context
 		return fmt.Errorf(
 			"spec.webImageStream.imageStreamNamespace: user %q is not allowed to use the image stream %q of the %q namespace: it requires the \"get\" permission on \"imagestreams\" there; reference an image stream of the %q namespace instead",
 			req.UserInfo.Username, imageStreamName, imageStreamNamespace, ownNamespace)
+	}
+
+	return nil
+}
+
+// customRouteHost returns the host the controller would stamp into
+// route.spec.host for the given spec.tlsConfig.routeHostname, or "" when the
+// value asks for no Route or for the generated hostname.
+//
+// It mirrors the controller: "NONE" and the empty value produce no custom
+// host (templates.go generateRoute falls back to spec.subdomain), a value
+// prefixed with "tls" selects the passthrough Route and carries the host
+// after the "tls:" prefix (generateSecureRoute), and anything else is used
+// verbatim.
+func customRouteHost(routeHostname string) string {
+	if routeHostname == "" || routeHostname == "NONE" {
+		return ""
+	}
+
+	if strings.HasPrefix(routeHostname, "tls") {
+		// A bare "tls", and a prefix with nothing after it, leave the host
+		// unset and let the router generate one.
+		if len(routeHostname) <= 4 {
+			return ""
+		}
+		return routeHostname[4:]
+	}
+
+	return routeHostname
+}
+
+// checkRouteHostname authorizes spec.tlsConfig.routeHostname against the
+// requester.
+//
+// The operator's service account holds "create" on routes/custom-host, a
+// privilege OpenShift deliberately withholds from the namespace-scoped edit
+// and admin roles, and the controller copies the field straight into
+// route.spec.host (templates.go generateRoute and generateSecureRoute) before
+// creating the Route with its own identity. Without this check any user able
+// to create a WebServer could claim a hostname they are not entitled to:
+// taking traffic meant for that name at the cluster ingress, and blocking the
+// team that is entitled to it from ever claiming it.
+//
+// Leaving the field empty needs no review, because the Route then carries the
+// operator-generated spec.subdomain instead of a host of the user's choosing.
+//
+// oldWebserver is nil on creation. On update the check only runs when the
+// hostname changes, so that an already authorized value does not have to be
+// re-authorized on every unrelated edit.
+func (v *WebServerCustomValidator) checkRouteHostname(ctx context.Context, oldWebserver, webserver *webserversv1alpha1.WebServer) error {
+	// Routes, and hence custom hosts, only exist on OpenShift. The controller
+	// creates no Route elsewhere.
+	if !v.IsOpenShift {
+		return nil
+	}
+
+	routeHostname := webserver.Spec.TLSConfig.RouteHostname
+
+	// Nothing is claimed, so there is nothing to authorize.
+	host := customRouteHost(routeHostname)
+	if host == "" {
+		return nil
+	}
+
+	// The hostname is unchanged, so it was authorized when it was first set.
+	if oldWebserver != nil && oldWebserver.Spec.TLSConfig.RouteHostname == routeHostname {
+		return nil
+	}
+
+	req, err := admission.RequestFromContext(ctx)
+	if err != nil {
+		return fmt.Errorf("spec.tlsConfig.routeHostname: cannot authorize the request: %w", err)
+	}
+
+	if v.Client == nil {
+		return errors.New("spec.tlsConfig.routeHostname: cannot authorize the request: no API client configured")
+	}
+
+	// The object the API server hands to admission carries its namespace; fall
+	// back to the request's should it ever not.
+	ownNamespace := webserver.Namespace
+	if ownNamespace == "" {
+		ownNamespace = req.Namespace
+	}
+
+	extra := make(map[string]authorizationv1.ExtraValue, len(req.UserInfo.Extra))
+	for key, value := range req.UserInfo.Extra {
+		extra[key] = authorizationv1.ExtraValue(value)
+	}
+
+	review := &authorizationv1.SubjectAccessReview{
+		Spec: authorizationv1.SubjectAccessReviewSpec{
+			User:   req.UserInfo.Username,
+			UID:    req.UserInfo.UID,
+			Groups: req.UserInfo.Groups,
+			Extra:  extra,
+			ResourceAttributes: &authorizationv1.ResourceAttributes{
+				Namespace:   ownNamespace,
+				Verb:        "create",
+				Group:       "route.openshift.io",
+				Resource:    "routes",
+				Subresource: "custom-host",
+			},
+		},
+	}
+
+	if err := v.Client.Create(ctx, review); err != nil {
+		return fmt.Errorf("spec.tlsConfig.routeHostname: cannot authorize the request: %w", err)
+	}
+
+	if !review.Status.Allowed || review.Status.Denied {
+		webserverlog.Info("Denied a WebServer claiming a custom route hostname",
+			"user", req.UserInfo.Username, "namespace", ownNamespace,
+			"routeHostname", routeHostname, "host", host, "reason", review.Status.Reason)
+		return fmt.Errorf(
+			"spec.tlsConfig.routeHostname: user %q is not allowed to claim the route hostname %q: it requires the \"create\" permission on \"routes/custom-host\" in the %q namespace; leave the field empty to be given a generated hostname instead",
+			req.UserInfo.Username, host, ownNamespace)
 	}
 
 	return nil
