@@ -801,7 +801,9 @@ spec:
                     description: The imagestream containing the image to be deployed
                     type: string
                   imageStreamNamespace:
-                    description: The namespace where the image stream is located
+                    description: The namespace where the image stream is located.
+                      Naming a namespace other than the one of the WebServer requires
+                      the "get" permission on "imagestreams" in that namespace.
                     type: string
                   webServerHealthCheck:
                     description: Pod health checks information

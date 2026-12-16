@@ -63,7 +63,22 @@ var (
 	thetest    *testing.T
 	testImg    = os.Getenv("TEST_IMG")
 	namespace  = os.Getenv("NAMESPACE_FOR_TESTING")
+
+	// The ImageStream the authorization tests use as one that every
+	// authenticated user is allowed to read, and the namespace holding it.
+	// Override on clusters that do not carry the default JWS stream.
+	sharedImageStreamNamespace = getenvOr("SHARED_IMAGE_STREAM_NAMESPACE", "openshift")
+	sharedImageStreamName      = getenvOr("SHARED_IMAGE_STREAM_NAME", "jboss-webserver60-openjdk17-tomcat10-openshift-rhel9")
 )
+
+// getenvOr returns the value of the environment variable, or fallback when it
+// is unset or empty.
+func getenvOr(key, fallback string) string {
+	if value := os.Getenv(key); value != "" {
+		return value
+	}
+	return fallback
+}
 
 // TestE2E runs the end-to-end (e2e) test suite for the project. These tests execute in an isolated,
 // temporary environment to validate project changes with the purposed to be used in CI jobs.

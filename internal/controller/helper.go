@@ -35,7 +35,9 @@ const (
 	ownerUIDIndex = ".metadata.ownerReference.uid"
 )
 
-func isOpenShift(c *rest.Config) bool {
+// IsOpenShift reports whether the cluster behind the given config is OpenShift,
+// detected through the presence of the route.openshift.io API group.
+func IsOpenShift(c *rest.Config) bool {
 	var err error
 	var dcclient *discovery.DiscoveryClient
 	dcclient, err = discovery.NewDiscoveryClientForConfig(c)

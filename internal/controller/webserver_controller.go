@@ -40,7 +40,7 @@ var (
 
 // add adds a new Controller to mgr with r as the reconcile.Reconciler
 func (r *WebServerReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	r.isOpenShift = isOpenShift(mgr.GetConfig())
+	r.isOpenShift = IsOpenShift(mgr.GetConfig())
 	r.hasServiceMonitor = hasServiceMonitor(mgr.GetConfig())
 	if r.isOpenShift {
 		return ctrl.NewControllerManagedBy(mgr).
