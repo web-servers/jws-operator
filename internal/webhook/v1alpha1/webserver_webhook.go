@@ -20,9 +20,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -92,6 +94,12 @@ func (v *WebServerCustomValidator) ValidateCreate(ctx context.Context, webserver
 
 	printWebServer(webserver)
 
+	// The local check runs first: there is no point paying for a
+	// SubjectAccessReview round trip on a WebServer that is refused anyway.
+	if err := checkSecurityContext(webserver); err != nil {
+		return nil, err
+	}
+
 	if err := v.checkImageStreamNamespace(ctx, nil, webserver); err != nil {
 		return nil, err
 	}
@@ -104,6 +112,10 @@ func (v *WebServerCustomValidator) ValidateUpdate(ctx context.Context, oldWebser
 	webserverlog.Info("Validation for WebServer upon update", "name", webserver.GetName())
 
 	printWebServer(webserver)
+
+	if err := checkSecurityContext(webserver); err != nil {
+		return nil, err
+	}
 
 	if err := v.checkImageStreamNamespace(ctx, oldWebserver, webserver); err != nil {
 		return nil, err
@@ -236,6 +248,68 @@ func (v *WebServerCustomValidator) checkImageStreamNamespace(ctx context.Context
 	}
 
 	return nil
+}
+
+// checkSecurityContext refuses the spec.securityContext settings that the
+// operator will not put on an application container.
+//
+// The operator creates the application pods itself, so every value of that
+// field is something the operator asks for on behalf of whoever wrote the
+// WebServer. A privileged or capability-carrying container is never needed to
+// run a web server, and granting one through the operator hides who asked for
+// it from any admission policy that treats operator-created pods differently
+// from tenant-created ones.
+//
+// The controller drops these settings as well (templates.go
+// generateSecurityContext), so a WebServer that was stored before this check
+// existed still gets a hardened container. Refusing them here is what makes
+// that visible instead of silent.
+func checkSecurityContext(webserver *webserversv1alpha1.WebServer) error {
+	securityContext := webserver.Spec.SecurityContext
+	if securityContext == nil {
+		return nil
+	}
+
+	var rejected []string
+
+	if securityContext.Privileged != nil && *securityContext.Privileged {
+		rejected = append(rejected, "privileged must not be true")
+	}
+
+	if securityContext.AllowPrivilegeEscalation != nil && *securityContext.AllowPrivilegeEscalation {
+		rejected = append(rejected, "allowPrivilegeEscalation must not be true")
+	}
+
+	if securityContext.Capabilities != nil && len(securityContext.Capabilities.Add) > 0 {
+		rejected = append(rejected, fmt.Sprintf("capabilities.add must be empty, got %v", securityContext.Capabilities.Add))
+	}
+
+	if securityContext.RunAsNonRoot != nil && !*securityContext.RunAsNonRoot {
+		rejected = append(rejected, "runAsNonRoot must not be false")
+	}
+
+	if securityContext.RunAsUser != nil && *securityContext.RunAsUser == 0 {
+		rejected = append(rejected, "runAsUser must not be 0")
+	}
+
+	if securityContext.ProcMount != nil && *securityContext.ProcMount != corev1.DefaultProcMount {
+		rejected = append(rejected, fmt.Sprintf("procMount must be %q, got %q", corev1.DefaultProcMount, *securityContext.ProcMount))
+	}
+
+	if securityContext.SeccompProfile != nil &&
+		securityContext.SeccompProfile.Type == corev1.SeccompProfileTypeUnconfined {
+		rejected = append(rejected, "seccompProfile.type must not be Unconfined")
+	}
+
+	if len(rejected) == 0 {
+		return nil
+	}
+
+	webserverlog.Info("Denied a WebServer asking for a privileged application container",
+		"name", webserver.Name, "namespace", webserver.Namespace, "rejected", rejected)
+
+	return fmt.Errorf("spec.securityContext: the operator will not run the application container with these settings: %s",
+		strings.Join(rejected, ", "))
 }
 
 func printWebServer(webserver *webserversv1alpha1.WebServer) {

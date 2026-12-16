@@ -287,8 +287,17 @@ func (r *WebServerReconciler) generateBuildPod(webServer *webserversv1alpha1.Web
 			*/
 		}
 	} else {
+		// The build only unpacks sources and runs a build tool, which needs no
+		// privileges at all. It used to run privileged, which handed anyone able
+		// to create a WebServer a privileged container running an image and a
+		// build script of their own choosing.
 		securityContext = &corev1.SecurityContext{
-			Privileged: &[]bool{true}[0],
+			AllowPrivilegeEscalation: &[]bool{false}[0],
+			Capabilities: &corev1.Capabilities{
+				Drop: []corev1.Capability{
+					"ALL",
+				},
+			},
 		}
 	}
 	pod := &corev1.Pod{
@@ -1497,12 +1506,25 @@ func (r *WebServerReconciler) generateLoggingProperties() map[string]string {
 }
 
 // generateSecurityContext supplements a default SecurityContext and returns it.
+//
+// The SecurityContext of the WebServer is honoured, but only to tighten the
+// container: the operator creates the application pods itself, so a value
+// copied verbatim from the CR would let whoever may create a WebServer have the
+// operator ask for a privileged, root, capability-carrying container on their
+// behalf. The settings that would do that are therefore forced back to the
+// hardened default, whatever the CR says. The validating webhook rejects them
+// up front (checkSecurityContext), so this is the second line of defence for
+// WebServers that were stored before the webhook existed, or admitted without
+// it.
 func generateSecurityContext(s *corev1.SecurityContext) *corev1.SecurityContext {
 	allowPrivilegeEscalation := new(bool)
 	*allowPrivilegeEscalation = false
 
 	runAsNonRoot := new(bool)
 	*runAsNonRoot = true
+
+	privileged := new(bool)
+	*privileged = false
 
 	sTemplate := &corev1.SecurityContext{
 		AllowPrivilegeEscalation: allowPrivilegeEscalation,
@@ -1513,9 +1535,37 @@ func generateSecurityContext(s *corev1.SecurityContext) *corev1.SecurityContext 
 		},
 		RunAsNonRoot: runAsNonRoot,
 	}
-	if s != nil {
-		return s
+	if s == nil {
+		return sTemplate
 	}
 
-	return sTemplate
+	securityContext := s.DeepCopy()
+
+	// No privileges, no way to gain any, and no capabilities: dropping ALL
+	// covers whatever the CR asked to drop, and anything it asked to add.
+	securityContext.Privileged = privileged
+	securityContext.AllowPrivilegeEscalation = allowPrivilegeEscalation
+	securityContext.Capabilities = &corev1.Capabilities{
+		Drop: []corev1.Capability{
+			"ALL",
+		},
+	}
+
+	// No root: a RunAsUser of 0 contradicts RunAsNonRoot and would stop the pod
+	// from starting, so it is dropped and the image's own user is used.
+	securityContext.RunAsNonRoot = runAsNonRoot
+	if securityContext.RunAsUser != nil && *securityContext.RunAsUser == 0 {
+		securityContext.RunAsUser = nil
+	}
+
+	// No unmasked /proc and no unconfined seccomp: both are escape routes that
+	// a web server has no use for. Clearing them restores the runtime default,
+	// which for seccomp is the RuntimeDefault profile set on the pod.
+	securityContext.ProcMount = nil
+	if securityContext.SeccompProfile != nil &&
+		securityContext.SeccompProfile.Type == corev1.SeccompProfileTypeUnconfined {
+		securityContext.SeccompProfile = nil
+	}
+
+	return securityContext
 }

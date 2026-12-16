@@ -235,8 +235,10 @@ spec:
         path: podResources
         x-descriptors:
         - urn:alm:descriptor:com.tectonic.ui:resourceRequirements
-      - description: Security context defines the security capabilities required to
-          run the application
+      - description: 'Security context defines the security capabilities required
+          to run the application. It may only tighten the container: privileged, allowPrivilegeEscalation,
+          capabilities.add, running as root, procMount Unmasked and seccompProfile
+          Unconfined are rejected.'
         displayName: Security Context
         path: securityContext
       - description: Specifications of volumes which will be mounted

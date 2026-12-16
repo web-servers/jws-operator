@@ -25,6 +25,7 @@ import (
 	admissionv1 "k8s.io/api/admission/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -99,17 +100,41 @@ func newWebServer(appName, imageStreamNamespace, imageStreamName string) *webser
 	return webserver
 }
 
+func boolPtr(value bool) *bool {
+	return &value
+}
+
+func int64Ptr(value int64) *int64 {
+	return &value
+}
+
+// newWebServerWithSecurityContext builds a WebServer carrying the given
+// container security context. The application name doubles as the object name,
+// so that each spec gets its own entry in the webhook's application name
+// registry.
+func newWebServerWithSecurityContext(appName string, securityContext *corev1.SecurityContext) *webserversorgv1alpha1.WebServer {
+	return &webserversorgv1alpha1.WebServer{
+		ObjectMeta: metav1.ObjectMeta{Name: appName, Namespace: testNamespace},
+		Spec: webserversorgv1alpha1.WebServerSpec{
+			ApplicationName: appName,
+			SecurityContext: securityContext,
+		},
+	}
+}
+
 var _ = Describe("WebServer Webhook", func() {
 	var (
 		obj       *webserversorgv1alpha1.WebServer
 		oldObj    *webserversorgv1alpha1.WebServer
 		validator WebServerCustomValidator
+		ctx       context.Context
 	)
 
 	BeforeEach(func() {
 		obj = &webserversorgv1alpha1.WebServer{}
 		oldObj = &webserversorgv1alpha1.WebServer{}
 		validator = WebServerCustomValidator{}
+		ctx = context.Background()
 		Expect(validator).NotTo(BeNil(), "Expected validator to be initialized")
 		Expect(oldObj).NotTo(BeNil(), "Expected oldObj to be initialized")
 		Expect(obj).NotTo(BeNil(), "Expected obj to be initialized")
@@ -260,6 +285,104 @@ var _ = Describe("WebServer Webhook", func() {
 			_, err := validator.ValidateUpdate(requestContext("alice"), oldObj, obj)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(recorder.numCalls).To(BeZero())
+		})
+	})
+
+	Context("When a WebServer asks for a privileged application container", func() {
+		It("Should deny creation of a privileged container", func() {
+			obj = newWebServerWithSecurityContext("privileged-app", &corev1.SecurityContext{
+				Privileged: boolPtr(true),
+			})
+
+			_, err := validator.ValidateCreate(ctx, obj)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("spec.securityContext"))
+			Expect(err.Error()).To(ContainSubstring("privileged"))
+		})
+
+		It("Should deny allowing privilege escalation", func() {
+			obj = newWebServerWithSecurityContext("escalating-app", &corev1.SecurityContext{
+				AllowPrivilegeEscalation: boolPtr(true),
+			})
+
+			_, err := validator.ValidateCreate(ctx, obj)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("allowPrivilegeEscalation"))
+		})
+
+		It("Should deny added capabilities", func() {
+			obj = newWebServerWithSecurityContext("capable-app", &corev1.SecurityContext{
+				Capabilities: &corev1.Capabilities{
+					Add: []corev1.Capability{"SYS_ADMIN"},
+				},
+			})
+
+			_, err := validator.ValidateCreate(ctx, obj)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("capabilities.add"))
+			Expect(err.Error()).To(ContainSubstring("SYS_ADMIN"))
+		})
+
+		It("Should deny running as root", func() {
+			obj = newWebServerWithSecurityContext("root-app", &corev1.SecurityContext{
+				RunAsNonRoot: boolPtr(false),
+				RunAsUser:    int64Ptr(0),
+			})
+
+			_, err := validator.ValidateCreate(ctx, obj)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("runAsNonRoot"))
+			Expect(err.Error()).To(ContainSubstring("runAsUser"))
+		})
+
+		It("Should deny an unmasked /proc and an unconfined seccomp profile", func() {
+			unmasked := corev1.UnmaskedProcMount
+			obj = newWebServerWithSecurityContext("unmasked-app", &corev1.SecurityContext{
+				ProcMount:      &unmasked,
+				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeUnconfined},
+			})
+
+			_, err := validator.ValidateCreate(ctx, obj)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("procMount"))
+			Expect(err.Error()).To(ContainSubstring("seccompProfile"))
+		})
+
+		It("Should deny adding a privileged container by update", func() {
+			oldObj = newWebServerWithSecurityContext("promoted-app", nil)
+			obj = newWebServerWithSecurityContext("promoted-app", &corev1.SecurityContext{
+				Privileged: boolPtr(true),
+			})
+
+			_, err := validator.ValidateUpdate(ctx, oldObj, obj)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("privileged"))
+		})
+	})
+
+	Context("When a WebServer only tightens its application container", func() {
+		It("Should admit a security context that takes privileges away", func() {
+			obj = newWebServerWithSecurityContext("hardened-app", &corev1.SecurityContext{
+				Privileged:               boolPtr(false),
+				AllowPrivilegeEscalation: boolPtr(false),
+				RunAsNonRoot:             boolPtr(true),
+				RunAsUser:                int64Ptr(1001),
+				ReadOnlyRootFilesystem:   boolPtr(true),
+				Capabilities: &corev1.Capabilities{
+					Drop: []corev1.Capability{"ALL"},
+				},
+				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+			})
+
+			_, err := validator.ValidateCreate(ctx, obj)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("Should admit a WebServer with no security context at all", func() {
+			obj = newWebServerWithSecurityContext("default-app", nil)
+
+			_, err := validator.ValidateCreate(ctx, obj)
+			Expect(err).NotTo(HaveOccurred())
 		})
 	})
 })
