@@ -285,6 +285,8 @@ the operator for `WebServer`s that were stored before the check existed:
 | `runAsNonRoot` / `runAsUser` | not `false` / not `0` |
 | `procMount` | only `Default` |
 | `seccompProfile.type` | not `Unconfined` |
+| `seLinuxOptions` | must not be set |
+| `appArmorProfile.type` | not `Unconfined` |
 
 Everything else is passed through, so a non-zero `runAsUser`,
 `readOnlyRootFilesystem`, a `Localhost` seccomp profile and the like work as
@@ -293,6 +295,17 @@ privilege escalation, all capabilities dropped, and `runAsNonRoot`.
 
 The pod that builds the application war on plain Kubernetes used to run
 privileged. It no longer does: a source build needs no privileges.
+
+It now also runs with `runAsNonRoot`, so the image in
+`webImage.webApp.builder.image` has to declare a non-root `USER`, and a numeric
+one - the kubelet cannot tell whether a user given by name resolves to uid 0,
+and refuses to start the container rather than guess. An image that does not
+qualify leaves the build pod `Pending` with `CreateContainerConfigError`, which
+the operator reports only as `Application build pending` before requeueing, so
+look at the pod itself when a build never starts. The reference builder,
+https://github.com/web-servers/image-builder-jws, runs as `1000:1000` and needs
+no change. This applies to Kubernetes only; on OpenShift the build pod keeps
+running as the image user under the SCC it is admitted with.
 
 ## Testing
 To run a test with a real cluster you need a real cluster (kubernetes or openshift). A secret is needed to run a bunch of tests.

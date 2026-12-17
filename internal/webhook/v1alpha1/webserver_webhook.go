@@ -90,9 +90,9 @@ var registry = AppRegistry{
 
 // ValidateCreate implements admission.Validator so a webhook will be registered for the type WebServer.
 func (v *WebServerCustomValidator) ValidateCreate(ctx context.Context, webserver *webserversv1alpha1.WebServer) (admission.Warnings, error) {
-	webserverlog.Info("Validation for WebServer upon creation", "name", webserver.GetName())
-
-	printWebServer(webserver)
+	webserverlog.Info("Validation for WebServer upon creation",
+		"name", webserver.Name, "namespace", webserver.Namespace,
+		"applicationName", webserver.Spec.ApplicationName)
 
 	// The local check runs first: there is no point paying for a
 	// SubjectAccessReview round trip on a WebServer that is refused anyway.
@@ -113,9 +113,9 @@ func (v *WebServerCustomValidator) ValidateCreate(ctx context.Context, webserver
 
 // ValidateUpdate implements admission.Validator so a webhook will be registered for the type WebServer.
 func (v *WebServerCustomValidator) ValidateUpdate(ctx context.Context, oldWebserver, webserver *webserversv1alpha1.WebServer) (admission.Warnings, error) {
-	webserverlog.Info("Validation for WebServer upon update", "name", webserver.GetName())
-
-	printWebServer(webserver)
+	webserverlog.Info("Validation for WebServer upon update",
+		"name", webserver.Name, "namespace", webserver.Namespace,
+		"applicationName", webserver.Spec.ApplicationName)
 
 	if err := checkSecurityContext(webserver); err != nil {
 		return nil, err
@@ -164,10 +164,19 @@ func (v *WebServerCustomValidator) ValidateDelete(_ context.Context, webserver *
 // WebServer could have the operator read, disclose and run an image from a
 // namespace they cannot read themselves.
 //
-// References to the WebServer's own namespace need no review: a user who can
-// create a WebServer there can read the ImageStreams there too. Shared streams,
-// such as the ones in the "openshift" namespace, stay usable because every
-// authenticated user is allowed to read those.
+// Every reference is reviewed, the WebServer's own namespace included: being
+// allowed to create a WebServer in a namespace does not by itself carry the
+// permission to read the ImageStreams in it. Shared streams, such as the ones
+// in the "openshift" namespace, stay usable because every authenticated user
+// is allowed to read those.
+//
+// An empty namespace is reviewed as the WebServer's own. It names no namespace
+// the operator can resolve - the controller's ImageStream lookup (helper.go
+// webImageSourceConfiguration) asks for one with no namespace, gets nothing
+// back and gives up - so such a WebServer deploys nothing either way. Reviewing
+// the empty string as written would ask the authorizer about every namespace at
+// once, which no namespace-scoped role answers to, and the WebServer would be
+// refused for a permission its author never asked for.
 //
 // oldWebserver is nil on creation. On update the check only runs when the
 // ImageStream reference changes, so that an already authorized reference does
@@ -186,12 +195,6 @@ func (v *WebServerCustomValidator) checkImageStreamNamespace(ctx context.Context
 
 	imageStreamNamespace := imageStream.ImageStreamNamespace
 	imageStreamName := imageStream.ImageStreamName
-
-	// An empty namespace names nothing the operator can resolve, and the
-	// WebServer's own namespace is one the requester can already read.
-	if imageStreamNamespace == "" || imageStreamNamespace == webserver.Namespace {
-		return nil
-	}
 
 	// The reference is unchanged, so it was authorized when it was first set.
 	if oldWebserver != nil && oldWebserver.Spec.WebImageStream != nil &&
@@ -212,8 +215,12 @@ func (v *WebServerCustomValidator) checkImageStreamNamespace(ctx context.Context
 		ownNamespace = req.Namespace
 	}
 
-	if imageStreamNamespace == "" || imageStreamNamespace == ownNamespace {
-		return nil
+	// Review an empty namespace as the WebServer's own. Left empty it would
+	// instead mean "in any namespace", which a namespace-scoped role never
+	// grants, so a WebServer naming no namespace would be refused as an
+	// authorization failure rather than left to the controller.
+	if imageStreamNamespace == "" {
+		imageStreamNamespace = ownNamespace
 	}
 
 	if v.Client == nil {
@@ -426,6 +433,15 @@ func checkSecurityContext(webserver *webserversv1alpha1.WebServer) error {
 		rejected = append(rejected, "seccompProfile.type must not be Unconfined")
 	}
 
+	if securityContext.SELinuxOptions != nil {
+		rejected = append(rejected, "seLinuxOptions must not be set")
+	}
+
+	if securityContext.AppArmorProfile != nil &&
+		securityContext.AppArmorProfile.Type == corev1.AppArmorProfileTypeUnconfined {
+		rejected = append(rejected, "appArmorProfile.type must not be Unconfined")
+	}
+
 	if len(rejected) == 0 {
 		return nil
 	}
@@ -435,12 +451,6 @@ func checkSecurityContext(webserver *webserversv1alpha1.WebServer) error {
 
 	return fmt.Errorf("spec.securityContext: the operator will not run the application container with these settings: %s",
 		strings.Join(rejected, ", "))
-}
-
-func printWebServer(webserver *webserversv1alpha1.WebServer) {
-	fmt.Printf("name: %s\n", webserver.Name)
-	fmt.Printf("applicationName: %s\n", webserver.Spec.ApplicationName)
-	fmt.Printf("namespace: %s\n", webserver.Namespace)
 }
 
 func checkApplicationName(webserver *webserversv1alpha1.WebServer) (admission.Warnings, error) {

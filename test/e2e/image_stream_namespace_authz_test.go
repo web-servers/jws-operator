@@ -25,6 +25,7 @@ import (
 
 	imagev1 "github.com/openshift/api/image/v1"
 	webserversv1alpha1 "github.com/web-servers/jws-operator/api/v1alpha1"
+	"github.com/web-servers/jws-operator/internal/controller"
 	kbappsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -55,19 +56,24 @@ var _ = Describe("WebServerControllerTest", Ordered, func() {
 		const (
 			tenantSAName     = "is-authz-tenant"
 			privilegedSAName = "is-authz-privileged"
+			noStreamsSAName  = "is-authz-no-streams"
 
 			privateImageStreamName = "is-authz-private"
 			localImageStreamName   = "is-authz-local"
 
-			localAppName          = "is-authz-local-app"
-			privilegedAppName     = "is-authz-privileged-app"
-			sharedToLocalAppName  = "is-authz-shared-to-local-app"
-			localToPrivateAppName = "is-authz-local-to-private-app"
+			localAppName             = "is-authz-local-app"
+			privilegedAppName        = "is-authz-privileged-app"
+			sharedToLocalAppName     = "is-authz-shared-to-local-app"
+			localToPrivateAppName    = "is-authz-local-to-private-app"
+			implicitNamespaceAppName = "is-authz-implicit-app"
+			noStreamsAppName         = "is-authz-no-streams-app"
 		)
 
 		var (
+			onOpenShift      bool
 			tenantClient     client.Client
 			privilegedClient client.Client
+			noStreamsClient  client.Client
 
 			// privateNamespace stands for another team's namespace: it holds an
 			// ImageStream that the tenant is not entitled to read.
@@ -177,6 +183,11 @@ var _ = Describe("WebServerControllerTest", Ordered, func() {
 		}
 
 		BeforeAll(func() {
+			onOpenShift = controller.IsOpenShift(cfg)
+			if !onOpenShift {
+				Skip("ImageStream authorization tests only run on OpenShift")
+			}
+
 			privateNamespace = namespace + "-is-authz-private"
 
 			By("creating another team's namespace with an ImageStream in it")
@@ -208,14 +219,29 @@ var _ = Describe("WebServerControllerTest", Ordered, func() {
 				Verbs:     []string{"get", "list", "watch"},
 			}})
 			privilegedClient = impersonatingClient(privilegedSAName)
+
+			By("creating a user that may create WebServers but read no ImageStream at all")
+			Expect(k8sClient.Create(ctx, &corev1.ServiceAccount{
+				ObjectMeta: metav1.ObjectMeta{Name: noStreamsSAName, Namespace: namespace},
+			})).Should(Succeed())
+			grantRole(namespace, noStreamsSAName, []rbacv1.PolicyRule{{
+				APIGroups: []string{"web.servers.org"},
+				Resources: []string{"webservers"},
+				Verbs:     []string{"get", "list", "watch", "create", "update", "patch", "delete"},
+			}})
+			noStreamsClient = impersonatingClient(noStreamsSAName)
 		})
 
 		AfterAll(func() {
+			if !onOpenShift {
+				return
+			}
+
 			for _, webServer := range createdWebServers {
 				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, webServer))).Should(Succeed())
 			}
 
-			for _, name := range []string{tenantSAName, privilegedSAName} {
+			for _, name := range []string{tenantSAName, privilegedSAName, noStreamsSAName} {
 				for _, roleNamespace := range []string{namespace, privateNamespace} {
 					meta := metav1.ObjectMeta{Name: name, Namespace: roleNamespace}
 					Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, &rbacv1.RoleBinding{ObjectMeta: meta}))).Should(Succeed())
@@ -272,6 +298,10 @@ var _ = Describe("WebServerControllerTest", Ordered, func() {
 			}, "15s", "3s").Should(BeTrue(), "a Deployment appeared for a WebServer that was rejected")
 		})
 
+		// The gate reviews this reference like any other; it passes because
+		// webServerRules grants the tenant "get" on imagestreams in its own
+		// namespace, the way namespace-scoped edit does. That grant is what
+		// admits this spec, not any exemption for the local namespace.
 		It("TenantCanReferenceImageStreamOfItsOwnNamespace", func() {
 			webServer := webServerFromImageStream(localAppName, namespace, localImageStreamName)
 			Expect(tenantClient.Create(ctx, webServer)).Should(Succeed(),
@@ -282,6 +312,44 @@ var _ = Describe("WebServerControllerTest", Ordered, func() {
 			Eventually(func() bool {
 				return k8sClient.Get(ctx, types.NamespacedName{Name: localAppName, Namespace: namespace}, &kbappsv1.Deployment{}) == nil
 			}, "2m", "1s").Should(BeTrue(), "the operator never created the Deployment")
+		})
+
+		// Naming no namespace is reviewed as the tenant's own. A review carrying
+		// the empty string would ask the authorizer about imagestreams in every
+		// namespace instead, which namespace-scoped edit does not hold, and the
+		// WebServer would come back refused for a permission its author never
+		// asked for. Only a live authorizer can tell the two apart: the unit
+		// tests answer their own reviews, so they can show which namespace the
+		// webhook asks about but never what the cluster makes of it.
+		//
+		// The configuration itself is inert - the controller looks the stream up
+		// with no namespace, finds nothing and gives up - so this spec pins the
+		// admission decision only, and does not wait for a Deployment.
+		It("TenantCanCreateAWebServerNamingNoImageStreamNamespace", func() {
+			webServer := webServerFromImageStream(implicitNamespaceAppName, "", localImageStreamName)
+
+			Expect(tenantClient.Create(ctx, webServer)).Should(Succeed(),
+				"a WebServer naming no ImageStream namespace must not be refused as an authorization failure")
+			createdWebServers = append(createdWebServers, webServer)
+		})
+
+		// The permission to create a WebServer in a namespace does not carry the
+		// permission to read the ImageStreams in it, and the gate no longer
+		// assumes it does.
+		It("UserWhoCannotReadLocalImageStreamsIsRefused", func() {
+			webServer := webServerFromImageStream(noStreamsAppName, namespace, localImageStreamName)
+
+			err := noStreamsClient.Create(ctx, webServer)
+			Expect(err).To(HaveOccurred(),
+				"a user who cannot read the ImageStreams of its own namespace must not have the operator read one for it")
+			Expect(err.Error()).To(ContainSubstring("imagestreams"))
+			Expect(err.Error()).To(ContainSubstring(localImageStreamName))
+
+			By("checking that the operator deployed nothing for the rejected WebServer")
+			Consistently(func() bool {
+				err := k8sClient.Get(ctx, types.NamespacedName{Name: noStreamsAppName, Namespace: namespace}, &kbappsv1.Deployment{})
+				return apierrors.IsNotFound(err)
+			}, "15s", "3s").Should(BeTrue(), "a Deployment appeared for a WebServer that was rejected")
 		})
 
 		It("TenantCanReferenceSharedImageStreamsOfTheOpenshiftNamespace", func() {
@@ -331,21 +399,28 @@ var _ = Describe("WebServerControllerTest", Ordered, func() {
 		})
 
 		It("PrivilegedUserCanUpdateAWebServerWithoutChangingTheImageStream", func() {
-			webServer := &webserversv1alpha1.WebServer{}
-			Expect(privilegedClient.Get(ctx, types.NamespacedName{Name: privilegedAppName, Namespace: namespace}, webServer)).
-				Should(Succeed())
-
 			// An update that leaves the reference alone must not need the
-			// permission re-checked, and must not be rejected.
-			webServer.Spec.Replicas = 2
-			Expect(privilegedClient.Update(ctx, webServer)).Should(Succeed(),
+			// permission re-checked, and must not be rejected. Retry only on
+			// conflict, because the operator updates status concurrently.
+			Eventually(func() error {
+				webServer := &webserversv1alpha1.WebServer{}
+				if err := privilegedClient.Get(ctx, types.NamespacedName{Name: privilegedAppName, Namespace: namespace}, webServer); err != nil {
+					return err
+				}
+				webServer.Spec.Replicas = 2
+				err := privilegedClient.Update(ctx, webServer)
+				if err != nil && !apierrors.IsConflict(err) {
+					StopTrying("an update that does not touch the ImageStream was refused").Wrap(err).Now()
+				}
+				return err
+			}, "30s", "1s").Should(Succeed(),
 				"an update that does not touch the ImageStream should be admitted")
 		})
 
-		// Moving a reference to the WebServer's own namespace is the one change
-		// the gate admits without a SubjectAccessReview: a user who can create a
-		// WebServer in a namespace can read the ImageStreams there anyway. The
-		// specs above only reach that early return on creation, never on update.
+		// A reference moved to the WebServer's own namespace is reviewed like any
+		// other - creating a WebServer in a namespace does not by itself carry
+		// the permission to read the ImageStreams in it - and the user holds that
+		// permission locally, so the move is admitted.
 		It("PrivilegedUserCanMoveTheReferenceFromTheSharedNamespaceToItsOwn", func() {
 			By("creating a WebServer pointing at a shared ImageStream of the openshift namespace")
 			webServer := webServerFromImageStream(sharedToLocalAppName, sharedImageStreamNamespace, sharedImageStreamName)

@@ -490,7 +490,13 @@ spec:
                       required/optional or empty.'
                     type: string
                   routeHostname:
-                    description: Route behaviour:[tls]hostname/NONE or empty.
+                    description: |-
+                      Route behaviour: [tls:]hostname, NONE, or empty. Naming a hostname puts it in
+                      the Route's spec.host, which on OpenShift requires the "create"
+                      permission on "routes/custom-host" in the WebServer's namespace; the
+                      webhook rejects the WebServer when the requester does not hold it. Leave
+                      the field empty to be given a generated hostname, which needs no
+                      permission.
                     type: string
                   tlsPassword:
                     description: TLSPassword passphrase for the key in the client.key
