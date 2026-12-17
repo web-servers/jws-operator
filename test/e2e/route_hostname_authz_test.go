@@ -26,6 +26,7 @@ import (
 
 	routev1 "github.com/openshift/api/route/v1"
 	webserversv1alpha1 "github.com/web-servers/jws-operator/api/v1alpha1"
+	"github.com/web-servers/jws-operator/internal/controller"
 	"github.com/web-servers/jws-operator/test/utils"
 	kbappsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -66,6 +67,7 @@ var _ = Describe("WebServerControllerTest", Ordered, func() {
 		)
 
 		var (
+			onOpenShift      bool
 			tenantClient     client.Client
 			privilegedClient client.Client
 
@@ -180,6 +182,11 @@ var _ = Describe("WebServerControllerTest", Ordered, func() {
 		}
 
 		BeforeAll(func() {
+			onOpenShift = controller.IsOpenShift(cfg)
+			if !onOpenShift {
+				Skip("Route hostname authorization tests only run on OpenShift")
+			}
+
 			By("learning the cluster's ingress domain from a Route the router names itself")
 			probe := &routev1.Route{
 				ObjectMeta: metav1.ObjectMeta{Name: probeRouteName, Namespace: namespace},
@@ -201,7 +208,8 @@ var _ = Describe("WebServerControllerTest", Ordered, func() {
 
 			// The generated host is "<route>-<namespace>.<ingress domain>";
 			// keep the domain and claim a name under it that nothing serves.
-			domain := generatedHost[strings.Index(generatedHost, ".")+1:]
+			_, domain, ok := strings.Cut(generatedHost, ".")
+			Expect(ok).To(BeTrue(), "expected router-assigned host %q to contain a domain", generatedHost)
 			claimedHost = "route-authz-claimed-" + namespace + "." + domain
 			updatedHost = "route-authz-updated-" + namespace + "." + domain
 
@@ -227,6 +235,10 @@ var _ = Describe("WebServerControllerTest", Ordered, func() {
 		})
 
 		AfterAll(func() {
+			if !onOpenShift {
+				return
+			}
+
 			for _, webServer := range createdWebServers {
 				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, webServer))).Should(Succeed())
 			}
@@ -357,14 +369,21 @@ var _ = Describe("WebServerControllerTest", Ordered, func() {
 		})
 
 		It("PrivilegedUserCanUpdateAWebServerWithoutChangingTheHostname", func() {
-			webServer := &webserversv1alpha1.WebServer{}
-			Expect(privilegedClient.Get(ctx, types.NamespacedName{Name: privilegedAppName, Namespace: namespace}, webServer)).
-				Should(Succeed())
-
 			// An update that leaves the hostname alone must not need the
-			// permission re-checked, and must not be rejected.
-			webServer.Spec.Replicas = 2
-			Expect(privilegedClient.Update(ctx, webServer)).Should(Succeed(),
+			// permission re-checked, and must not be rejected. Retry only on
+			// conflict, because the operator updates status concurrently.
+			Eventually(func() error {
+				webServer := &webserversv1alpha1.WebServer{}
+				if err := privilegedClient.Get(ctx, types.NamespacedName{Name: privilegedAppName, Namespace: namespace}, webServer); err != nil {
+					return err
+				}
+				webServer.Spec.Replicas = 2
+				err := privilegedClient.Update(ctx, webServer)
+				if err != nil && !apierrors.IsConflict(err) {
+					StopTrying("an update that does not touch the hostname was refused").Wrap(err).Now()
+				}
+				return err
+			}, "30s", "1s").Should(Succeed(),
 				"an update that does not touch the hostname should be admitted")
 		})
 

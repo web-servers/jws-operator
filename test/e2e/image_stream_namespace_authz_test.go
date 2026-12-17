@@ -25,6 +25,7 @@ import (
 
 	imagev1 "github.com/openshift/api/image/v1"
 	webserversv1alpha1 "github.com/web-servers/jws-operator/api/v1alpha1"
+	"github.com/web-servers/jws-operator/internal/controller"
 	kbappsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -66,6 +67,7 @@ var _ = Describe("WebServerControllerTest", Ordered, func() {
 		)
 
 		var (
+			onOpenShift      bool
 			tenantClient     client.Client
 			privilegedClient client.Client
 
@@ -177,6 +179,11 @@ var _ = Describe("WebServerControllerTest", Ordered, func() {
 		}
 
 		BeforeAll(func() {
+			onOpenShift = controller.IsOpenShift(cfg)
+			if !onOpenShift {
+				Skip("ImageStream authorization tests only run on OpenShift")
+			}
+
 			privateNamespace = namespace + "-is-authz-private"
 
 			By("creating another team's namespace with an ImageStream in it")
@@ -211,6 +218,10 @@ var _ = Describe("WebServerControllerTest", Ordered, func() {
 		})
 
 		AfterAll(func() {
+			if !onOpenShift {
+				return
+			}
+
 			for _, webServer := range createdWebServers {
 				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, webServer))).Should(Succeed())
 			}
@@ -331,14 +342,21 @@ var _ = Describe("WebServerControllerTest", Ordered, func() {
 		})
 
 		It("PrivilegedUserCanUpdateAWebServerWithoutChangingTheImageStream", func() {
-			webServer := &webserversv1alpha1.WebServer{}
-			Expect(privilegedClient.Get(ctx, types.NamespacedName{Name: privilegedAppName, Namespace: namespace}, webServer)).
-				Should(Succeed())
-
 			// An update that leaves the reference alone must not need the
-			// permission re-checked, and must not be rejected.
-			webServer.Spec.Replicas = 2
-			Expect(privilegedClient.Update(ctx, webServer)).Should(Succeed(),
+			// permission re-checked, and must not be rejected. Retry only on
+			// conflict, because the operator updates status concurrently.
+			Eventually(func() error {
+				webServer := &webserversv1alpha1.WebServer{}
+				if err := privilegedClient.Get(ctx, types.NamespacedName{Name: privilegedAppName, Namespace: namespace}, webServer); err != nil {
+					return err
+				}
+				webServer.Spec.Replicas = 2
+				err := privilegedClient.Update(ctx, webServer)
+				if err != nil && !apierrors.IsConflict(err) {
+					StopTrying("an update that does not touch the ImageStream was refused").Wrap(err).Now()
+				}
+				return err
+			}, "30s", "1s").Should(Succeed(),
 				"an update that does not touch the ImageStream should be admitted")
 		})
 
