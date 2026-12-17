@@ -199,15 +199,48 @@ var _ = Describe("WebServer Webhook", func() {
 	})
 
 	Context("When a WebServer does not reach outside its own namespace", func() {
-		It("Should not consult the authorizer for an image stream of its own namespace", func() {
-			recorder := &sarRecorder{allowed: false}
+		It("Should admit an image stream of its own namespace the user can read", func() {
+			recorder := &sarRecorder{allowed: true}
 			validator = WebServerCustomValidator{Client: recorder.client(), IsOpenShift: true}
 
 			obj = newWebServer("local", testNamespace, "my-app")
 
 			_, err := validator.ValidateCreate(requestContext("alice"), obj)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(recorder.numCalls).To(BeZero())
+
+			// Creating a WebServer in a namespace does not by itself carry the
+			// permission to read the ImageStreams in it, so the reference is
+			// reviewed here too.
+			Expect(recorder.numCalls).To(Equal(1))
+			Expect(recorder.reviews[0].Spec.ResourceAttributes.Namespace).To(Equal(testNamespace))
+		})
+
+		It("Should deny an image stream of its own namespace the user cannot read", func() {
+			recorder := &sarRecorder{allowed: false}
+			validator = WebServerCustomValidator{Client: recorder.client(), IsOpenShift: true}
+
+			obj = newWebServer("local-denied", testNamespace, "my-app")
+
+			_, err := validator.ValidateCreate(requestContext("alice"), obj)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("imagestreams"))
+			Expect(recorder.numCalls).To(Equal(1))
+		})
+
+		It("Should review an empty image stream namespace as the WebServer's own", func() {
+			recorder := &sarRecorder{allowed: true}
+			validator = WebServerCustomValidator{Client: recorder.client(), IsOpenShift: true}
+
+			obj = newWebServer("implicit", "", "my-app")
+
+			_, err := validator.ValidateCreate(requestContext("alice"), obj)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(recorder.numCalls).To(Equal(1))
+
+			// Asking about the empty namespace would ask about every namespace
+			// at once, which no namespace-scoped role answers to: the tenant
+			// would be refused the stream the controller resolves to its own.
+			Expect(recorder.reviews[0].Spec.ResourceAttributes.Namespace).To(Equal(testNamespace))
 		})
 
 		It("Should not consult the authorizer when no image stream is used at all", func() {
@@ -276,7 +309,7 @@ var _ = Describe("WebServer Webhook", func() {
 		})
 
 		It("Should admit coming back to the WebServer's own namespace", func() {
-			recorder := &sarRecorder{allowed: false}
+			recorder := &sarRecorder{allowed: true}
 			validator = WebServerCustomValidator{Client: recorder.client(), IsOpenShift: true}
 
 			oldObj = newWebServer("returned", "other-team", "private-app")
@@ -284,7 +317,11 @@ var _ = Describe("WebServer Webhook", func() {
 
 			_, err := validator.ValidateUpdate(requestContext("alice"), oldObj, obj)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(recorder.numCalls).To(BeZero())
+
+			// The reference changed, so it is reviewed again - against the
+			// namespace it moved to.
+			Expect(recorder.numCalls).To(Equal(1))
+			Expect(recorder.reviews[0].Spec.ResourceAttributes.Namespace).To(Equal(testNamespace))
 		})
 	})
 
