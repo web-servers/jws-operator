@@ -147,6 +147,7 @@ var _ = Describe("WebServer templates", func() {
 			securityContext := pod.Spec.Containers[0].SecurityContext
 			Expect(securityContext.Privileged).To(BeNil())
 			Expect(securityContext.AllowPrivilegeEscalation).To(HaveValue(BeFalse()))
+			Expect(securityContext.RunAsNonRoot).To(HaveValue(BeTrue()))
 			Expect(securityContext.Capabilities.Drop).To(ConsistOf(corev1.Capability("ALL")))
 		})
 
