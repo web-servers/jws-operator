@@ -426,6 +426,15 @@ func checkSecurityContext(webserver *webserversv1alpha1.WebServer) error {
 		rejected = append(rejected, "seccompProfile.type must not be Unconfined")
 	}
 
+	if securityContext.SELinuxOptions != nil {
+		rejected = append(rejected, "seLinuxOptions must not be set")
+	}
+
+	if securityContext.AppArmorProfile != nil &&
+		securityContext.AppArmorProfile.Type == corev1.AppArmorProfileTypeUnconfined {
+		rejected = append(rejected, "appArmorProfile.type must not be Unconfined")
+	}
+
 	if len(rejected) == 0 {
 		return nil
 	}

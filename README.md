@@ -285,6 +285,8 @@ the operator for `WebServer`s that were stored before the check existed:
 | `runAsNonRoot` / `runAsUser` | not `false` / not `0` |
 | `procMount` | only `Default` |
 | `seccompProfile.type` | not `Unconfined` |
+| `seLinuxOptions` | must not be set |
+| `appArmorProfile.type` | not `Unconfined` |
 
 Everything else is passed through, so a non-zero `runAsUser`,
 `readOnlyRootFilesystem`, a `Localhost` seccomp profile and the like work as

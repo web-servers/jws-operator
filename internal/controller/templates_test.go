@@ -79,6 +79,16 @@ var _ = Describe("WebServer templates", func() {
 			Expect(securityContext.SeccompProfile).To(BeNil())
 		})
 
+		It("Should refuse custom SELinux options and an unconfined AppArmor profile", func() {
+			securityContext := generateSecurityContext(&corev1.SecurityContext{
+				SELinuxOptions:  &corev1.SELinuxOptions{Type: "spc_t"},
+				AppArmorProfile: &corev1.AppArmorProfile{Type: corev1.AppArmorProfileTypeUnconfined},
+			})
+
+			Expect(securityContext.SELinuxOptions).To(BeNil())
+			Expect(securityContext.AppArmorProfile).To(BeNil())
+		})
+
 		It("Should keep the settings that only tighten the container", func() {
 			localhostProfile := "profiles/webserver.json"
 			securityContext := generateSecurityContext(&corev1.SecurityContext{

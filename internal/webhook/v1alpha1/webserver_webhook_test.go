@@ -348,6 +348,18 @@ var _ = Describe("WebServer Webhook", func() {
 			Expect(err.Error()).To(ContainSubstring("seccompProfile"))
 		})
 
+		It("Should deny custom SELinux options and an unconfined AppArmor profile", func() {
+			obj = newWebServerWithSecurityContext("selinux-apparmor-app", &corev1.SecurityContext{
+				SELinuxOptions:  &corev1.SELinuxOptions{Type: "spc_t"},
+				AppArmorProfile: &corev1.AppArmorProfile{Type: corev1.AppArmorProfileTypeUnconfined},
+			})
+
+			_, err := validator.ValidateCreate(ctx, obj)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("seLinuxOptions"))
+			Expect(err.Error()).To(ContainSubstring("appArmorProfile"))
+		})
+
 		It("Should deny adding a privileged container by update", func() {
 			oldObj = newWebServerWithSecurityContext("promoted-app", nil)
 			obj = newWebServerWithSecurityContext("promoted-app", &corev1.SecurityContext{

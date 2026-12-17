@@ -1559,13 +1559,19 @@ func generateSecurityContext(s *corev1.SecurityContext) *corev1.SecurityContext 
 		securityContext.RunAsUser = nil
 	}
 
-	// No unmasked /proc and no unconfined seccomp: both are escape routes that
-	// a web server has no use for. Clearing them restores the runtime default,
+	// No unmasked /proc, no custom SELinux labels (e.g. spc_t), and no
+	// unconfined seccomp or AppArmor profiles: all are escape routes that a
+	// web server has no use for. Clearing them restores the runtime default,
 	// which for seccomp is the RuntimeDefault profile set on the pod.
 	securityContext.ProcMount = nil
+	securityContext.SELinuxOptions = nil
 	if securityContext.SeccompProfile != nil &&
 		securityContext.SeccompProfile.Type == corev1.SeccompProfileTypeUnconfined {
 		securityContext.SeccompProfile = nil
+	}
+	if securityContext.AppArmorProfile != nil &&
+		securityContext.AppArmorProfile.Type == corev1.AppArmorProfileTypeUnconfined {
+		securityContext.AppArmorProfile = nil
 	}
 
 	return securityContext
