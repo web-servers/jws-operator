@@ -90,9 +90,9 @@ var registry = AppRegistry{
 
 // ValidateCreate implements admission.Validator so a webhook will be registered for the type WebServer.
 func (v *WebServerCustomValidator) ValidateCreate(ctx context.Context, webserver *webserversv1alpha1.WebServer) (admission.Warnings, error) {
-	webserverlog.Info("Validation for WebServer upon creation", "name", webserver.GetName())
-
-	printWebServer(webserver)
+	webserverlog.Info("Validation for WebServer upon creation",
+		"name", webserver.Name, "namespace", webserver.Namespace,
+		"applicationName", webserver.Spec.ApplicationName)
 
 	// The local check runs first: there is no point paying for a
 	// SubjectAccessReview round trip on a WebServer that is refused anyway.
@@ -113,9 +113,9 @@ func (v *WebServerCustomValidator) ValidateCreate(ctx context.Context, webserver
 
 // ValidateUpdate implements admission.Validator so a webhook will be registered for the type WebServer.
 func (v *WebServerCustomValidator) ValidateUpdate(ctx context.Context, oldWebserver, webserver *webserversv1alpha1.WebServer) (admission.Warnings, error) {
-	webserverlog.Info("Validation for WebServer upon update", "name", webserver.GetName())
-
-	printWebServer(webserver)
+	webserverlog.Info("Validation for WebServer upon update",
+		"name", webserver.Name, "namespace", webserver.Namespace,
+		"applicationName", webserver.Spec.ApplicationName)
 
 	if err := checkSecurityContext(webserver); err != nil {
 		return nil, err
@@ -444,12 +444,6 @@ func checkSecurityContext(webserver *webserversv1alpha1.WebServer) error {
 
 	return fmt.Errorf("spec.securityContext: the operator will not run the application container with these settings: %s",
 		strings.Join(rejected, ", "))
-}
-
-func printWebServer(webserver *webserversv1alpha1.WebServer) {
-	fmt.Printf("name: %s\n", webserver.Name)
-	fmt.Printf("applicationName: %s\n", webserver.Spec.ApplicationName)
-	fmt.Printf("namespace: %s\n", webserver.Namespace)
 }
 
 func checkApplicationName(webserver *webserversv1alpha1.WebServer) (admission.Warnings, error) {
